@@ -218,10 +218,10 @@ get.hydrodynamics <- function(data, design, ui.input_settings = NULL) {
       is_end_20 = from_end <= 350,          #350
       
       # Identify the index of first 90 Tilt in start window
-      first_90_idx = if (any(is_start_20 & medTilt >= 72)) which(is_start_20 & medTilt >= 72)[1] else NA_integer_,
+      first_90_idx = if (any(is_start_20 & medTilt >= tilt)) which(is_start_20 & medTilt >= tilt)[1] else NA_integer_,
       
       # Identify the index of last 90 Tilt that marks the end of the fully flooded period, in end window
-      last_90_idx = if (any(is_end_20 & medTilt >= 72)) rev(which(is_end_20 & medTilt >= 72))[1] else NA_integer_,
+      last_90_idx = if (any(is_end_20 & medTilt >= tilt)) rev(which(is_end_20 & medTilt >= tilt))[1] else NA_integer_,
       
       row_in_group = row_number(),
       
@@ -250,41 +250,112 @@ get.hydrodynamics <- function(data, design, ui.input_settings = NULL) {
   ### add buffer "P" points to ensure edges are removed from potential miss interpretation of high current velocities
   ### the intention here is to convert from F to "P" the first and last 5% data points of each "F" data group
   
-  data.NPF = data.NPF %>%
+  # Calculate median duration of all F events
+  median_duration <- data.NPF %>%
+    filter(!is.na(Event), Status == "F") %>%
+    group_by(Event) %>%
+    summarise(
+      duration = as.numeric(difftime(
+        max(datetime, na.rm = TRUE),
+        min(datetime, na.rm = TRUE),
+        units = "mins"
+      )),
+      .groups = "drop"
+    ) %>%
+    filter(is.finite(duration)) %>%
+    pull(duration) %>%
+    median(na.rm = TRUE)
+  
+  
+  # Reclassify F points according to event duration
+  data.NPF <- data.NPF %>%
     group_by(Event) %>%
     mutate(
-      Status = if(!all(is.na(Event))) {
-        # For flood events only
+      Status = {
         
-        # Get indices of "F" within this group
         f_indices <- which(Status == "F")
         n_f <- length(f_indices)
         
-        if(n_f > 0) {
-          n_p <- ceiling(n_f * 0.1)  # 5% rounded up
+        if (n_f > 0 && !all(is.na(Event))) {
+          
+          # Duration of the current F event (minutes)
+          f_duration <- as.numeric(difftime(
+            max(datetime[f_indices], na.rm = TRUE),
+            min(datetime[f_indices], na.rm = TRUE),
+            units = "mins"
+          ))
+          
+          # Inverse relationship between duration and proportion
+          proportion <- if (
+            is.finite(f_duration) &&
+            is.finite(median_duration) &&
+            f_duration > 0 &&
+            median_duration > 0
+          ) {
+            0.10 * median_duration / f_duration
+          } else {
+            0.10
+          }
+          
+          # Number of points reclassified at each end
+          n_p <- floor(n_f * proportion / 2)
+          
+          # Avoid reclassifying more than half the F points
+          n_p <- min(n_p, floor(n_f / 2))
           
           new_status <- Status
           
-          if(n_p > 0) {
-            new_status[f_indices[1:n_p]] <- "P"
+          if (n_p > 0) {
+            new_status[f_indices[seq_len(n_p)]] <- "P"
             new_status[f_indices[(n_f - n_p + 1):n_f]] <- "P"
           }
           
           new_status
+          
         } else {
-          Status  # no "F" in this event, no change
+          Status
         }
-        
-      } else {
-        Status  # For NA Events (non-flood), keep original status
       }
     ) %>%
-    ungroup()%>%
-    #mutate(Tilt = medTilt )%>%
-    #select( datetime, Acceleration, mediany, runSD, IQR, medTilt, Tilt, Status, Event, N.Event, Tide)%>%
-    select(any_of(c("datetime", "Acceleration", "mediany", "runSD", "IQR", 
-                    "medTilt", "Tilt", "Status", "Event", "N.Event", "Tide")))%>%
-    mutate(#CurrentVelocity = ifelse(Status == "F", curvel15(mediany), NA ))
+    ungroup() %>%
+    select(any_of(c(
+      "datetime", "Acceleration", "mediany", "runSD", "IQR",
+      "medTilt", "Tilt", "Status", "Event", "N.Event", "Tide"
+    )))%>%
+  # 
+  # data.NPF = data.NPF %>%
+  #   group_by(Event) %>%
+  #   mutate(
+  #     Status = if(!all(is.na(Event))) {
+  #       # For flood events only
+  #       
+  #       # Get indices of "F" within this group
+  #       f_indices <- which(Status == "F")
+  #       n_f <- length(f_indices)
+  #       
+  #       if(n_f > 0) {
+  #         n_p <- ceiling(n_f * 0.1)  # 5% rounded up
+  #         
+  #         new_status <- Status
+  #         
+  #         if(n_p > 0) {
+  #           new_status[f_indices[1:n_p]] <- "P"
+  #           new_status[f_indices[(n_f - n_p + 1):n_f]] <- "P"
+  #         }
+  #         
+  #         new_status
+  #       } else {
+  #         Status  # no "F" in this event, no change
+  #       }
+  #       
+  #     } else {
+  #       Status  # For NA Events (non-flood), keep original status
+  #     }
+  #   ) %>%
+  #   ungroup()%>%
+  #   select(any_of(c("datetime", "Acceleration", "mediany", "runSD", "IQR", 
+  #                   "medTilt", "Tilt", "Status", "Event", "N.Event", "Tide")))%>%
+    mutate(
       CurrentVelocity = 
         if (design == 'B4'  & freq <= 1)  { ifelse(Status == 'F', 2.699136272 + (-0.085824310 * Tilt) + ( 9.862232219e-04 * Tilt ^ 2) + (-4.005656168e-06 * Tilt ^ 3), NA) }
       else if (design == 'B4'  & freq == 2)  { ifelse(Status == 'F', 2.607252330 + (-0.081249794 * Tilt) + ( 9.146377720e-04 * Tilt ^ 2) + (-3.649295895E-06 * Tilt ^ 3), NA) }
@@ -348,7 +419,7 @@ get.hydrodynamics <- function(data, design, ui.input_settings = NULL) {
     left_join(FullCheck, by = c('Day')) %>%
     mutate_if(is.character, as.factor)
   
-  data.NPF = if (design == 'B4' | design == 'Pendant') { data.NPF %>% select(datetime, Tilt, Status, Event, N.Event, Tide, CurrentVelocity, FullDay) } else if (design == 'B4+') { data.NPF %>% select(datetime, Tilt, Status, Event, N.Event, Tide, CurrentVelocity, WaveOrbitalVelocity, FullDay) }
+  data.NPF = if (design == 'B4' | design == 'Pendant') { data.NPF %>% select(datetime, Tilt, Status, Event, N.Event, Tide, CurrentVelocity, FullDay) } else if (design == 'B4+') { data.NPF %>% select(datetime, Tilt, runSD, Status, Event, N.Event, Tide, CurrentVelocity, WaveOrbitalVelocity, FullDay) }
   
   return(data.NPF)
 }
