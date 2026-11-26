@@ -40,7 +40,7 @@ if(!require("DescTools")) install.packages("DescTools")
 # Package for graphical scales
 if(!require("scales")) install.packages("scales")
 # Package for TIME SERIES
-if(!require("timetk")) install.packages("timketk")
+if(!require("timetk")) install.packages("timetk")
 
 # Suppress warning about group output when using dplyr::summarise
 options(dplyr.summarise.inform = FALSE)
